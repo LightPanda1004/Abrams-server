@@ -11,8 +11,6 @@ const {
   SEPOLIA_CHAIN_ID
 } = require("../src/blockchain-rpc");
 
-const COIN_ADDRESS = "0xb9990D003798C454442501dFDBa532b552787A7F";
-const GAME_ADDRESS = "0xD9Ad1F98575B6fE616B2D21fBdE33ecBf56383bE";
 const DEPLOYMENT_ADMIN = "0x2a8937299ae3D0003Cc43c4619ba4286e2E8916c";
 const COIN_ABI = [
   "function coin() view returns (address)",
@@ -36,9 +34,18 @@ async function main() {
       `Set BLOCKCHAIN_CHAIN_ID=${SEPOLIA_CHAIN_ID} before preparing role grants.`
     );
   }
+  const coinAddressText = process.env.TANK_COIN_CONTRACT_ADDRESS;
+  const gameAddressText = process.env.TANK_GAME_CONTRACT_ADDRESS;
+  if (!isAddress(coinAddressText) || !isAddress(gameAddressText)) {
+    throw new Error(
+      "TANK_COIN_CONTRACT_ADDRESS and TANK_GAME_CONTRACT_ADDRESS must be valid Ethereum addresses."
+    );
+  }
+  const coinAddress = getAddress(coinAddressText);
+  const gameAddress = getAddress(gameAddressText);
   const provider = await createSepoliaProvider();
-  const coin = new Contract(COIN_ADDRESS, COIN_ABI, provider);
-  const game = new Contract(GAME_ADDRESS, GAME_ABI, provider);
+  const coin = new Contract(coinAddress, COIN_ABI, provider);
+  const game = new Contract(gameAddress, GAME_ABI, provider);
   const adminText =
     process.env.CONTRACT_ADMIN_ADDRESS || DEPLOYMENT_ADMIN;
   if (!isAddress(adminText)) {
@@ -46,12 +53,12 @@ async function main() {
   }
   const adminAddress = getAddress(adminText);
   const [coinCode, gameCode, linkedCoin] = await Promise.all([
-    provider.getCode(COIN_ADDRESS),
-    provider.getCode(GAME_ADDRESS),
+    provider.getCode(coinAddress),
+    provider.getCode(gameAddress),
     game.coin()
   ]);
   if (coinCode === "0x" || gameCode === "0x" ||
-      getAddress(linkedCoin) !== getAddress(COIN_ADDRESS)) {
+      getAddress(linkedCoin) !== coinAddress) {
     throw new Error(
       "The configured Sepolia deployment is missing or TankGame references another TankCoin."
     );
@@ -78,25 +85,25 @@ async function main() {
     coin.MINTER_ROLE(),
     coin.GAME_ROLE()
   ]);
-  if (!await coin.hasRole(minterRole, GAME_ADDRESS)) {
+  if (!await coin.hasRole(minterRole, gameAddress)) {
     plan.push({
       purpose: "Allow TankGame to mint TCOIN purchases",
-      to: getAddress(COIN_ADDRESS),
+      to: coinAddress,
       function: "grantRole(MINTER_ROLE, TankGame)",
       data: coinInterface.encodeFunctionData(
         "grantRole",
-        [minterRole, GAME_ADDRESS]
+        [minterRole, gameAddress]
       )
     });
   }
-  if (!await coin.hasRole(gameRole, GAME_ADDRESS)) {
+  if (!await coin.hasRole(gameRole, gameAddress)) {
     plan.push({
       purpose: "Allow TankGame to mint authorized gameplay rewards",
-      to: getAddress(COIN_ADDRESS),
+      to: coinAddress,
       function: "grantRole(GAME_ROLE, TankGame)",
       data: coinInterface.encodeFunctionData(
         "grantRole",
-        [gameRole, GAME_ADDRESS]
+        [gameRole, gameAddress]
       )
     });
   }
@@ -110,7 +117,7 @@ async function main() {
     if (!await game.hasRole(serverRole, serverAddress)) {
       plan.push({
         purpose: "Authorize the backend signer to submit unique game rewards",
-        to: getAddress(GAME_ADDRESS),
+        to: gameAddress,
         function: "grantRole(GAME_SERVER_ROLE, backend signer)",
         data: gameInterface.encodeFunctionData(
           "grantRole",

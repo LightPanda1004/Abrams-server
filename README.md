@@ -195,21 +195,21 @@ automatically invoked by this gateway.
 
 ### Blockchain battle rewards
 
-The service can submit verified battle rewards through the `TankGame` contract.
-using the existing Ethereum Sepolia deployment:
+The service can submit verified battle rewards through the newly deployed
+Ethereum Sepolia contracts:
 
-- TankCoin: `0xb9990D003798C454442501dFDBa532b552787A7F`
-- TankGame: `0xD9Ad1F98575B6fE616B2D21fBdE33ecBf56383bE`
+- TankCoin: `0x42520c67d12Db1548A4Cc331d860187a1582E986`
+- TankGame: `0x787CC49584cF3cBB268a9aba393089bD63A0b89f`
 - Chain ID: `11155111`
 
-Both verified contracts are deployed and TankGame references the configured
-TankCoin. TankCoin has 18 decimals and a maximum supply of 1 billion TCOIN.
-TankGame currently exposes `purchaseCoin()` at the on-chain rate of 1,000
-TCOIN per Sepolia ETH, and its administrator-only `withdrawETH(address,uint256)`
-function allows the treasury to withdraw purchase proceeds. The deployed
-TankGame is missing `MINTER_ROLE` and `GAME_ROLE` on TankCoin, so token
-purchases and gameplay rewards remain unavailable until the contract
-administrator grants them. Do not deploy replacement contracts.
+Read-only checks on Ethereum Sepolia confirm code at both addresses, the
+TankGame-to-TankCoin link, 18 token decimals, a 1-billion-TCOIN cap, and an
+exchange rate of 1,000 TCOIN per ETH. The configured administrator has the
+default-admin role on both contracts. TankGame does not yet have `MINTER_ROLE`
+or `GAME_ROLE` on TankCoin, so purchases and gameplay rewards will revert until
+the administrator grants them. `GAME_SERVER_ADDRESS` is not configured, so
+the backend signer role cannot be verified or granted yet. No role-grant
+transactions have been submitted. Do not deploy replacement contracts.
 
 Set `BLOCKCHAIN_RPC_URL` and optional comma-separated
 `BLOCKCHAIN_RPC_FALLBACK_URLS` in `.env`; every endpoint is checked for chain
