@@ -103,7 +103,53 @@ function createAccountRoutes({
             const user = authenticatedUser(request);
             if (!user) {
                 respond(response, 401, {
-                    error: "Sign in to link a wallet."
+                    error: "Sign in to access wallet features."
+                });
+                return true;
+            }
+
+            const recipientMatch =
+                /^\/api\/wallet\/recipient\/([^/]+)$/.exec(path);
+            if (method === "GET" && recipientMatch) {
+                let username;
+                try {
+                    username = decodeURIComponent(recipientMatch[1])
+                        .trim()
+                        .toLowerCase();
+                } catch {
+                    respond(response, 400, {
+                        error: "Enter a valid recipient username."
+                    });
+                    return true;
+                }
+                if (!validUsername(username)) {
+                    respond(response, 400, {
+                        error: "Username must be 3-24 letters, numbers, or underscores."
+                    });
+                    return true;
+                }
+
+                const result = await pool.query(
+                    `SELECT username, wallet_address
+                     FROM users WHERE username = $1`,
+                    [username]
+                );
+                const recipient = result.rows[0];
+                if (!recipient) {
+                    respond(response, 404, {
+                        error: "No player was found with that username."
+                    });
+                    return true;
+                }
+                if (!recipient.wallet_address) {
+                    respond(response, 409, {
+                        error: "That player has not linked a wallet."
+                    });
+                    return true;
+                }
+                respond(response, 200, {
+                    username: recipient.username,
+                    walletAddress: recipient.wallet_address
                 });
                 return true;
             }
