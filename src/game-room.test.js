@@ -12,14 +12,15 @@ function player(userId, team = 1) {
     };
 }
 
-test("room capacity supports 32 players and rejects the next join", () => {
+test("room capacity supports 16 players and rejects the next join", () => {
     const room = new GameRoom("room-1");
     for (let id = 1; id <= ROOM_CAPACITY; id++) {
         room.addPlayer(player(id, id % 2 === 0 ? 2 : 1));
     }
 
-    assert.equal(room.snapshot().players.length, 32);
-    assert.throws(() => room.addPlayer(player(33)), /full/);
+    assert.equal(ROOM_CAPACITY, 16);
+    assert.equal(room.snapshot().players.length, 16);
+    assert.throws(() => room.addPlayer(player(17)), /full/);
 });
 
 test("room enforces team selection and one active connection per account", () => {

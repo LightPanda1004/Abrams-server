@@ -55,7 +55,7 @@ local development database.
 
 Run one gateway process per concurrently hosted room. Each process registers
 with the API, polls for its room assignment, validates one-time player tickets,
-and sends authoritative snapshots at 20 Hz. A room supports up to 32 players.
+and sends authoritative snapshots at 20 Hz. A room supports up to 16 players.
 The gateway accepts browser WebSockets at `/game`; it authenticates each
 connection with the ticket sent as the first WebSocket message, not in the URL.
 Room creation reserves a gateway before the owner connects. Retrying a join
@@ -79,7 +79,7 @@ ABRAMS_ONLINE_API_URL=http://127.0.0.1:3000
 ABRAMS_ONLINE_SERVER_ID=local-01
 ABRAMS_ONLINE_WS_PUBLIC_URL=ws://localhost:7777/game
 ABRAMS_ONLINE_WS_PORT=7777
-ABRAMS_ONLINE_MAX_PLAYERS=32
+ABRAMS_ONLINE_MAX_PLAYERS=16
 ABRAMS_ONLINE_RECONNECT_GRACE_MS=30000
 ```
 
@@ -107,7 +107,7 @@ ABRAMS_ONLINE_API_URL=https://game.example.com
 ABRAMS_ONLINE_SERVER_ID=vps-01
 ABRAMS_ONLINE_WS_PUBLIC_URL=wss://game.example.com/game
 ABRAMS_ONLINE_WS_PORT=7777
-ABRAMS_ONLINE_MAX_PLAYERS=32
+ABRAMS_ONLINE_MAX_PLAYERS=16
 ```
 
 Also set `DATABASE_URL` to the VPS PostgreSQL database and replace
@@ -190,8 +190,15 @@ smooths corrections and remote-player snapshots, and renders networked shot
 effects plus track, rotor, and exhaust animations. The server does not
 instantiate the Unity tank prefab or simulate the local scene's physics,
 drones, or equipment, so tank-to-tank hits are determined by the server's
-simplified arena model. Match-result and blockchain reward endpoints are not
-automatically invoked by this gateway.
+simplified arena model. When the authoritative room state ends a match with a
+winning team, the gateway submits its recorded teams and kill counts to the
+server result endpoint. It submits kill rewards only for wallet addresses
+returned by ticket validation and only when
+`ABRAMS_ONLINE_KILL_REWARD_WEI` is configured. Results and rewards enforce the
+existing 100-kill per-player limit; reward amounts use the configured per-kill
+value and a deterministic per-room/per-player battle ID so retries are
+idempotent. Draws are not settled because the current results API only supports
+a winning team.
 
 ### Blockchain battle rewards
 
@@ -226,8 +233,8 @@ checks bytecode, the TankGame-to-TankCoin link, token metadata/cap, exchange
 rate, contract roles, and the backend signer role; it exits unsuccessfully
 while required roles or signer configuration are missing.
 
-After independently verifying a battle result, a trusted dedicated server can
-call `POST /api/server/rewards` with `X-Server-Token` and JSON fields
+For other trusted server-side reward integrations, call `POST /api/server/rewards`
+with `X-Server-Token` and JSON fields
 `playerAddress`, `amountWei`, `reason`, and `battleId`. `amountWei` is a
 positive decimal integer in TCOIN's smallest units (18 decimals), and
 `battleId` is a unique, nonzero `bytes32` hex value. The contract prevents a

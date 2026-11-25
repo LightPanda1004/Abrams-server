@@ -141,3 +141,24 @@ test("online match results require unique valid room players", () => {
         players: [{ userId: "1", team: 1, kills: -1 }]
     }), false);
 });
+
+test("online match results cannot exceed the 16-player room capacity", () => {
+    const players = Array.from({ length: 16 }, (_, index) => ({
+        userId: String(index + 1),
+        team: index % 2 + 1,
+        kills: 0
+    }));
+
+    assert.equal(validMatchResults({
+        winningTeam: 1,
+        players
+    }), true);
+    assert.equal(validMatchResults({
+        winningTeam: 1,
+        players: [...players, {
+            userId: "17",
+            team: 1,
+            kills: 0
+        }]
+    }), false);
+});

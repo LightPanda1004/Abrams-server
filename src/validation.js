@@ -1,9 +1,12 @@
 "use strict";
 
 const { isAddress } = require("ethers");
+const {
+    MAX_MATCH_PLAYER_KILLS,
+    ROOM_CAPACITY
+} = require("./constants");
 
 const MAX_UINT256 = (1n << 256n) - 1n;
-const ROOM_CAPACITY = 32;
 
 function validUsername(value) {
     return typeof value === "string" &&
@@ -65,7 +68,7 @@ function validMatchResults(body) {
             (player.team !== 1 && player.team !== 2) ||
             !Number.isInteger(player.kills) ||
             player.kills < 0 ||
-            player.kills > 100 ||
+            player.kills > MAX_MATCH_PLAYER_KILLS ||
             userIds.has(player.userId)) {
             return false;
         }

@@ -9,8 +9,7 @@ const {
     validPlayerAddress,
     validRewardAmount
 } = require("../validation");
-
-const ROOM_CAPACITY = 32;
+const { ROOM_CAPACITY } = require("../constants");
 
 function createServerRoutes({
     pool,
@@ -143,7 +142,7 @@ function createServerRoutes({
             if (typeof body.serverId !== "string" ||
                 !validMatchResults(body)) {
                 respond(response, 400, {
-                    error: "A server id, winning team, and 2-32 unique valid player results are required."
+                    error: `A server id, winning team, and 2-${ROOM_CAPACITY} unique valid player results are required.`
                 });
                 return true;
             }
@@ -359,7 +358,8 @@ function createServerRoutes({
             /^\/api\/server\/rooms\/(\d+)\/members\/heartbeat$/.exec(path);
         if (method === "POST" && memberHeartbeatMatch) {
             if (typeof body.serverId !== "string" ||
-                !Array.isArray(body.userIds) || body.userIds.length > 32 ||
+                !Array.isArray(body.userIds) ||
+                body.userIds.length > ROOM_CAPACITY ||
                 body.userIds.some(id =>
                     typeof id !== "string" || !/^\d+$/.test(id))) {
                 respond(response, 400, {

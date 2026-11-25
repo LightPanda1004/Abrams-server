@@ -54,6 +54,7 @@ test("gateway rejects loopback public endpoint without explicit local opt-in", (
         "ABRAMS_ONLINE_WS_PORT",
         "ABRAMS_ONLINE_MAX_PLAYERS",
         "ABRAMS_ONLINE_RECONNECT_GRACE_MS",
+        "ABRAMS_ONLINE_KILL_REWARD_WEI",
         "SERVER_API_TOKEN",
         "NODE_ENV"
     ];
@@ -69,7 +70,8 @@ test("gateway rejects loopback public endpoint without explicit local opt-in", (
             "ws://127.0.0.1:7777/game";
         delete process.env.ABRAMS_ONLINE_ALLOW_LOCAL_WS_URL;
         process.env.ABRAMS_ONLINE_WS_PORT = "7777";
-        process.env.ABRAMS_ONLINE_MAX_PLAYERS = "32";
+        process.env.ABRAMS_ONLINE_MAX_PLAYERS = "16";
+        delete process.env.ABRAMS_ONLINE_KILL_REWARD_WEI;
         delete process.env.ABRAMS_ONLINE_RECONNECT_GRACE_MS;
         process.env.SERVER_API_TOKEN =
             "test-server-token-that-is-long-enough";
@@ -84,7 +86,23 @@ test("gateway rejects loopback public endpoint without explicit local opt-in", (
             getConfig().publicWsUrl,
             "ws://127.0.0.1:7777/game"
         );
+        assert.equal(getConfig().maxPlayers, 16);
         assert.equal(getConfig().reconnectGraceMs, 30_000);
+        assert.equal(getConfig().killRewardWei, undefined);
+        process.env.ABRAMS_ONLINE_KILL_REWARD_WEI = "1";
+        assert.equal(getConfig().killRewardWei, "1");
+        process.env.ABRAMS_ONLINE_KILL_REWARD_WEI =
+            ((1n << 256n) - 1n).toString();
+        assert.throws(
+            () => getConfig(),
+            /configuration is invalid/
+        );
+        delete process.env.ABRAMS_ONLINE_KILL_REWARD_WEI;
+        process.env.ABRAMS_ONLINE_MAX_PLAYERS = "17";
+        assert.throws(
+            () => getConfig(),
+            /configuration is invalid/
+        );
     } finally {
         for (const [key, value] of originalValues) {
             if (value === undefined)
@@ -170,7 +188,7 @@ test(
             serverId: "test-gateway",
             publicWsUrl: "ws://127.0.0.1:7777/game",
             port: 0,
-            maxPlayers: 32,
+            maxPlayers: 16,
             reconnectGraceMs: 200,
             serverToken: "test-server-token-that-is-long-enough"
         });
@@ -350,7 +368,7 @@ test(
             serverId: "multi-room-gateway",
             publicWsUrl: "ws://127.0.0.1:7777/game",
             port: 0,
-            maxPlayers: 32,
+            maxPlayers: 16,
             reconnectGraceMs: 0,
             serverToken: "test-server-token-that-is-long-enough"
         });
@@ -486,7 +504,7 @@ test(
             serverId: "room-persistence-gateway",
             publicWsUrl: "ws://127.0.0.1:7777/game",
             port: 0,
-            maxPlayers: 32,
+            maxPlayers: 16,
             reconnectGraceMs: 0,
             serverToken: "test-server-token-that-is-long-enough"
         });
@@ -638,7 +656,7 @@ test(
             serverId: "explicit-leave-gateway",
             publicWsUrl: "ws://127.0.0.1:7777/game",
             port: 0,
-            maxPlayers: 32,
+            maxPlayers: 16,
             reconnectGraceMs: 30_000,
             serverToken: "test-server-token-that-is-long-enough"
         });
@@ -759,7 +777,7 @@ test(
             serverId: "fire-dedup-gateway",
             publicWsUrl: "ws://127.0.0.1:7777/game",
             port: 0,
-            maxPlayers: 32,
+            maxPlayers: 16,
             reconnectGraceMs: 30_000,
             serverToken: "test-server-token-that-is-long-enough"
         });
@@ -872,5 +890,228 @@ test(
             ).length, 1);
             assert.equal(state.projectiles.length, 1);
         }
+    }
+);
+
+test(
+    "a team-change reconnect ticket cannot replace the existing socket",
+    { timeout: 10_000 },
+    async t => {
+        const api = http.createServer((request, response) => {
+            if (request.url === "/api/server/register") {
+                request.resume();
+                respond(response, 200, {});
+                return;
+            }
+            if (request.url.startsWith("/api/server/assignment")) {
+                respond(response, 200, { rooms: [{ id: "42" }] });
+                return;
+            }
+            if (request.url === "/api/server/tickets/validate") {
+                const chunks = [];
+                request.on("data", chunk => chunks.push(chunk));
+                request.on("end", () => {
+                    const { ticket } = JSON.parse(
+                        Buffer.concat(chunks).toString("utf8")
+                    );
+                    respond(response, 200, {
+                        roomId: "42",
+                        userId: "123",
+                        team: ticket.startsWith("team-change") ? 2 : 1,
+                        playerName: "Pilot"
+                    });
+                });
+                return;
+            }
+            request.resume();
+            respond(response, 200, {});
+        });
+        api.listen(0, "127.0.0.1");
+        await once(api, "listening");
+        const apiAddress = api.address();
+
+        const gateway = createGateway({
+            apiUrl: new URL(`http://127.0.0.1:${apiAddress.port}`),
+            serverId: "team-change-gateway",
+            publicWsUrl: "ws://127.0.0.1:7777/game",
+            port: 0,
+            maxPlayers: 16,
+            reconnectGraceMs: 30_000,
+            serverToken: "test-server-token-that-is-long-enough"
+        });
+        let gatewayStarted = false;
+        const clients = [];
+
+        t.after(async () => {
+            for (const client of clients) {
+                if (client.readyState === WebSocket.OPEN)
+                    client.close();
+            }
+            if (gatewayStarted)
+                await gateway.stop();
+            await new Promise(resolve => api.close(resolve));
+        });
+
+        await gateway.start();
+        gatewayStarted = true;
+        const url = `ws://127.0.0.1:${gateway.server.address().port}/game`;
+        const original = connectAndAuthenticate(
+            url,
+            "original-ticket-value-long-enough-123"
+        );
+        clients.push(original.socket);
+        assert.equal((await original.authenticated).team, 1);
+
+        const changed = connectAndAuthenticate(
+            url,
+            "team-change-ticket-value-long-enough-456"
+        );
+        clients.push(changed.socket);
+        const rejected = assert.rejects(
+            changed.authenticated,
+            /team does not match/
+        );
+        const changedClosed = once(changed.socket, "close");
+        const [closeInfo] = await Promise.all([changedClosed, rejected]);
+        const [closeCode] = closeInfo;
+
+        assert.equal(closeCode, 4003);
+        assert.equal(original.socket.readyState, WebSocket.OPEN);
+
+        const originalStillConnected = new Promise((resolve, reject) => {
+            const timeout = setTimeout(
+                () => reject(new Error("Original player was stranded.")),
+                2000
+            );
+            const onMessage = raw => {
+                const message = JSON.parse(raw.toString("utf8"));
+                const player = message.type === "state"
+                    ? message.players?.find(item => item.userId === "123")
+                    : null;
+                if (!player || !player.connected)
+                    return;
+                clearTimeout(timeout);
+                original.socket.off("message", onMessage);
+                resolve(player);
+            };
+            original.socket.on("message", onMessage);
+        });
+        assert.equal((await originalStillConnected).team, 1);
+    }
+);
+
+test(
+    "authoritative match end submits results through the server API",
+    { timeout: 10_000 },
+    async t => {
+        const resultPayloads = [];
+        let resolveResults;
+        const resultsSubmitted = new Promise(resolve => {
+            resolveResults = resolve;
+        });
+        const api = http.createServer((request, response) => {
+            if (request.url === "/api/server/register") {
+                request.resume();
+                respond(response, 200, {});
+                return;
+            }
+            if (request.url.startsWith("/api/server/assignment")) {
+                respond(response, 200, { rooms: [{ id: "42" }] });
+                return;
+            }
+            if (request.url === "/api/server/tickets/validate") {
+                const chunks = [];
+                request.on("data", chunk => chunks.push(chunk));
+                request.on("end", () => {
+                    const { ticket } = JSON.parse(
+                        Buffer.concat(chunks).toString("utf8")
+                    );
+                    const first = ticket.startsWith("first");
+                    respond(response, 200, {
+                        roomId: "42",
+                        userId: first ? "123" : "456",
+                        team: first ? 1 : 2,
+                        playerName: first ? "Pilot One" : "Pilot Two",
+                        playerAddress: first
+                            ? "0x00000000000000000000000000000000000000a1"
+                            : "0x00000000000000000000000000000000000000a2"
+                    });
+                });
+                return;
+            }
+            if (request.url.endsWith("/results")) {
+                const chunks = [];
+                request.on("data", chunk => chunks.push(chunk));
+                request.on("end", () => {
+                    resultPayloads.push(JSON.parse(
+                        Buffer.concat(chunks).toString("utf8")
+                    ));
+                    respond(response, 200, { status: "recorded" });
+                    resolveResults();
+                });
+                return;
+            }
+            request.resume();
+            respond(response, 200, {});
+        });
+        api.listen(0, "127.0.0.1");
+        await once(api, "listening");
+        const apiAddress = api.address();
+
+        const gateway = createGateway({
+            apiUrl: new URL(`http://127.0.0.1:${apiAddress.port}`),
+            serverId: "match-finalization-gateway",
+            publicWsUrl: "ws://127.0.0.1:7777/game",
+            port: 0,
+            maxPlayers: 16,
+            reconnectGraceMs: 0,
+            killRewardWei: "10",
+            serverToken: "test-server-token-that-is-long-enough"
+        });
+        let gatewayStarted = false;
+        const clients = [];
+
+        t.after(async () => {
+            for (const client of clients) {
+                if (client.readyState === WebSocket.OPEN)
+                    client.close();
+            }
+            if (gatewayStarted)
+                await gateway.stop();
+            await new Promise(resolve => api.close(resolve));
+        });
+
+        await gateway.start();
+        gatewayStarted = true;
+        const url = `ws://127.0.0.1:${gateway.server.address().port}/game`;
+        const first = connectAndAuthenticate(
+            url,
+            "first-ticket-value-long-enough-123"
+        );
+        const second = connectAndAuthenticate(
+            url,
+            "second-ticket-value-long-enough-456"
+        );
+        clients.push(first.socket, second.socket);
+        await Promise.all([first.authenticated, second.authenticated]);
+
+        second.socket.close();
+        await Promise.race([
+            resultsSubmitted,
+            new Promise((_, reject) => setTimeout(
+                () => reject(new Error("Match results were not finalized.")),
+                3000
+            ))
+        ]);
+        assert.deepEqual(resultPayloads, [{
+            serverId: "match-finalization-gateway",
+            winningTeam: 1,
+            players: [
+                { userId: "123", team: 1, kills: 0 },
+                { userId: "456", team: 2, kills: 0 }
+            ]
+        }]);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        assert.equal(resultPayloads.length, 1);
     }
 );

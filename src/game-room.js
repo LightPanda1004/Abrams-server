@@ -1,6 +1,7 @@
 "use strict";
 
-const ROOM_CAPACITY = 32;
+const { ROOM_CAPACITY } = require("./constants");
+const TEAM_SPAWN_Z_OFFSET = ROOM_CAPACITY / 2;
 const MAX_WORLD_COORDINATE = 100;
 const MAX_SPEED_BOOST = 5;
 const TANK_HALF_WIDTH = 1.21;
@@ -72,7 +73,7 @@ class GameRoom {
             team,
             connected: true,
             x: spawnX,
-            z: (teamPlayers - (this.capacity / 4)) * 6,
+            z: (teamPlayers - TEAM_SPAWN_Z_OFFSET) * 6,
             heading: team === 1 ? 90 : -90,
             aimHeading: team === 1 ? 90 : -90,
             aimPitch: 0,

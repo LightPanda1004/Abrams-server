@@ -1,5 +1,7 @@
 "use strict";
 
+const { ROOM_CAPACITY } = require("./constants");
+
 module.exports = `
 CREATE TABLE IF NOT EXISTS users (
     id BIGSERIAL PRIMARY KEY,
@@ -32,7 +34,7 @@ CREATE TABLE IF NOT EXISTS game_servers (
     id TEXT PRIMARY KEY,
     host TEXT NOT NULL,
     port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
-    max_players INTEGER NOT NULL CHECK (max_players BETWEEN 2 AND 32),
+    max_players INTEGER NOT NULL CHECK (max_players BETWEEN 2 AND ${ROOM_CAPACITY}),
     ws_url TEXT,
     status TEXT NOT NULL CHECK (status IN ('ready', 'busy', 'offline')),
     current_room_id BIGINT,
@@ -45,11 +47,21 @@ CREATE TABLE IF NOT EXISTS rooms (
     owner_user_id BIGINT NOT NULL REFERENCES users(id),
     server_id TEXT NOT NULL REFERENCES game_servers(id),
     status TEXT NOT NULL CHECK (status IN ('waiting', 'playing', 'complete')),
-    max_players INTEGER NOT NULL CHECK (max_players BETWEEN 2 AND 32),
+    max_players INTEGER NOT NULL CHECK (max_players BETWEEN 2 AND ${ROOM_CAPACITY}),
     closed_reason TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS closed_reason TEXT;
+UPDATE game_servers SET max_players = ${ROOM_CAPACITY}
+    WHERE max_players > ${ROOM_CAPACITY};
+ALTER TABLE game_servers DROP CONSTRAINT IF EXISTS game_servers_max_players_check;
+ALTER TABLE game_servers ADD CONSTRAINT game_servers_max_players_check
+    CHECK (max_players BETWEEN 2 AND ${ROOM_CAPACITY});
+UPDATE rooms SET max_players = ${ROOM_CAPACITY}
+    WHERE max_players > ${ROOM_CAPACITY};
+ALTER TABLE rooms DROP CONSTRAINT IF EXISTS rooms_max_players_check;
+ALTER TABLE rooms ADD CONSTRAINT rooms_max_players_check
+    CHECK (max_players BETWEEN 2 AND ${ROOM_CAPACITY});
 CREATE TABLE IF NOT EXISTS room_members (
     room_id BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
     user_id BIGINT NOT NULL REFERENCES users(id),

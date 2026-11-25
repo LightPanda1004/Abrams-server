@@ -5,8 +5,7 @@ const {
     teamId,
     validTeam
 } = require("../validation");
-
-const ROOM_CAPACITY = 32;
+const { ROOM_CAPACITY } = require("../constants");
 
 function createRoomRoutes({
     pool,
@@ -177,11 +176,15 @@ function createRoomRoutes({
                         [current.id]
                     );
                     const existing = await client.query(
-                        `SELECT 1
+                        `SELECT team
                          FROM room_members WHERE room_id = $1 AND user_id = $2`,
                         [current.id, user.sub]
                     );
-                    if (existing.rowCount === 0 &&
+                    const hasExistingMember = existing.rows.length > 0;
+                    const memberTeam = !hasExistingMember
+                        ? teamId(body.team)
+                        : existing.rows[0].team;
+                    if (!hasExistingMember &&
                         members.rows[0].count >= current.max_players) {
                         const error = new Error("That room is full.");
                         error.status = 409;
@@ -192,12 +195,11 @@ function createRoomRoutes({
                             (room_id, user_id, team, player_name)
                          VALUES ($1, $2, $3, $4)
                          ON CONFLICT (room_id, user_id)
-                         DO UPDATE SET team = EXCLUDED.team,
-                                       player_name = EXCLUDED.player_name`,
+                         DO UPDATE SET player_name = EXCLUDED.player_name`,
                         [
                             current.id,
                             user.sub,
-                            teamId(body.team),
+                            memberTeam,
                             playerName
                         ]
                     );
@@ -205,7 +207,7 @@ function createRoomRoutes({
                         client,
                         current.id,
                         user.sub,
-                        teamId(body.team),
+                        memberTeam,
                         playerName
                     );
                     return { ...current, ticket };

@@ -2,6 +2,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
     createSepoliaProvider,
     getSepoliaRpcUrls
@@ -16,6 +18,32 @@ test("Sepolia RPC URLs include unique configured fallbacks", () => {
         }),
         ["https://rpc.example", "https://backup.example"]
     );
+});
+
+test("server template defaults to its primary Sepolia RPC only", () => {
+    const example = fs.readFileSync(
+        path.join(__dirname, "..", ".env.example"),
+        "utf8"
+    );
+    const rpcSettings = Object.fromEntries(
+        example.split(/\r?\n/)
+            .filter(line => /^BLOCKCHAIN_RPC_(URL|FALLBACK_URLS)=/.test(line))
+            .map(line => {
+                const separator = line.indexOf("=");
+                return [
+                    line.slice(0, separator),
+                    line.slice(separator + 1)
+                ];
+            })
+    );
+
+    assert.deepEqual(rpcSettings, {
+        BLOCKCHAIN_RPC_URL:
+            "https://ethereum-sepolia-rpc.publicnode.com"
+    });
+    assert.deepEqual(getSepoliaRpcUrls(rpcSettings), [
+        "https://ethereum-sepolia-rpc.publicnode.com"
+    ]);
 });
 
 test("Sepolia provider skips unavailable and wrong-chain endpoints", async () => {
@@ -49,19 +77,24 @@ test("Sepolia provider skips unavailable and wrong-chain endpoints", async () =>
     assert.equal(typeof provider.getNetwork, "function");
 });
 
-test("Sepolia provider rejects configuration when all endpoints are invalid", async () => {
+test("primary RPC configuration fails closed when it does not return Sepolia", async () => {
+    const attemptedEndpoints = [];
     await assert.rejects(
         createSepoliaProvider({
             env: { BLOCKCHAIN_RPC_URL: "https://mainnet.example" },
-            createProvider: () => ({
-                async getNetwork() {
-                    return { chainId: 1n };
-                }
-            })
+            createProvider(url) {
+                attemptedEndpoints.push(url);
+                return {
+                    async getNetwork() {
+                        return { chainId: 1n };
+                    }
+                };
+            }
         }),
         {
             status: 503,
             message: /chain ID 11155111/
         }
     );
+    assert.deepEqual(attemptedEndpoints, ["https://mainnet.example"]);
 });

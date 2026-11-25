@@ -3,11 +3,14 @@
 const http = require("node:http");
 const https = require("node:https");
 const fs = require("node:fs");
+const { MAX_MATCH_PLAYER_KILLS } = require("./constants");
 const { URL } = require("node:url");
 const { WebSocketServer, WebSocket } = require("ws");
 const { GameRoom, ROOM_CAPACITY } = require("./game-room");
 const { constantTimeEqual } = require("./security");
 const { isAllowedOrigin } = require("./http-utils");
+const { validRewardAmount } = require("./validation");
+const { createMatchFinalizer } = require("./match-finalization");
 
 const TICK_RATE_MS = 50;
 const ASSIGNMENT_POLL_MS = 3000;
@@ -46,6 +49,7 @@ function getConfig() {
         process.env.ABRAMS_ONLINE_RECONNECT_GRACE_MS ||
         DEFAULT_RECONNECT_GRACE_MS
     );
+    const killRewardWei = process.env.ABRAMS_ONLINE_KILL_REWARD_WEI;
     const serverToken = requiredEnv("SERVER_API_TOKEN");
     if (!["http:", "https:"].includes(apiUrl.protocol) ||
         !validServerId(serverId) ||
@@ -57,6 +61,11 @@ function getConfig() {
         maxPlayers > ROOM_CAPACITY ||
         !Number.isInteger(reconnectGraceMs) ||
         reconnectGraceMs < 0 || reconnectGraceMs > 300_000 ||
+        (killRewardWei !== undefined &&
+            (!validRewardAmount(killRewardWei) ||
+                BigInt(killRewardWei) >
+                    ((1n << 256n) - 1n) /
+                        BigInt(MAX_MATCH_PLAYER_KILLS))) ||
         serverToken.length < 32) {
         throw new Error("Dedicated WebSocket server configuration is invalid.");
     }
@@ -81,6 +90,7 @@ function getConfig() {
         port,
         maxPlayers,
         reconnectGraceMs,
+        killRewardWei,
         serverToken
     };
 }
@@ -100,6 +110,11 @@ function createGateway(config) {
     });
     const socketsByUserId = new Map();
     const roomsById = new Map();
+    const finalizeMatch = createMatchFinalizer({
+        apiRequest,
+        serverId: config.serverId,
+        killRewardWei: config.killRewardWei
+    });
     let stopping = false;
     let assignmentPollPromise = null;
     let heartbeatPromise = null;
@@ -110,6 +125,7 @@ function createGateway(config) {
             gameRoom: new GameRoom(roomId, config.maxPlayers),
             sockets: new Map(),
             disconnectedPlayers: new Map(),
+            matchPlayers: new Map(),
             emptySince: 0,
             hadPlayers: false,
             started: false,
@@ -118,6 +134,29 @@ function createGateway(config) {
             completionRetryAt: 0,
             completionFailures: 0
         };
+    }
+
+    function syncMatchPlayers(roomRuntime) {
+        for (const player of roomRuntime.gameRoom.players.values()) {
+            const previous = roomRuntime.matchPlayers.get(player.userId);
+            roomRuntime.matchPlayers.set(player.userId, {
+                userId: player.userId,
+                team: player.team,
+                kills: player.kills,
+                playerAddress: previous?.playerAddress || ""
+            });
+        }
+    }
+
+    function finalizeMatchSafely(roomRuntime) {
+        finalizeMatch(roomRuntime).catch(error => {
+            console.error(JSON.stringify({
+                event: "match_finalization_failed",
+                roomId: roomRuntime.id,
+                error: error.message,
+                serverId: config.serverId
+            }));
+        });
     }
 
     async function apiRequest(path, body) {
@@ -189,6 +228,8 @@ function createGateway(config) {
                 for (const [roomId, roomRuntime] of roomsById) {
                     if (!assignedRoomIds.has(roomId) &&
                         roomRuntime.gameRoom.players.size === 0 &&
+                        (!roomRuntime.gameRoom.matchEnded ||
+                            roomRuntime.finalized) &&
                         !roomRuntime.completionInProgress) {
                         roomsById.delete(roomId);
                     }
@@ -237,6 +278,14 @@ function createGateway(config) {
         }
         roomRuntime.completionInProgress = true;
         try {
+            if (roomRuntime.gameRoom.matchEnded && !roomRuntime.finalized) {
+                await finalizeMatch(roomRuntime);
+                if (!roomRuntime.finalized) {
+                    throw new Error(
+                        "Match settlement is waiting for its retry window."
+                    );
+                }
+            }
             await apiRequest(
                 `/api/server/rooms/${encodeURIComponent(roomRuntime.id)}/complete`,
                 { serverId: config.serverId, reason }
@@ -349,7 +398,9 @@ function createGateway(config) {
         if (roomRuntime) {
             roomRuntime.sockets.delete(userId);
             roomRuntime.disconnectedPlayers.delete(userId);
+            syncMatchPlayers(roomRuntime);
             roomRuntime.gameRoom.removePlayer(userId);
+            finalizeMatchSafely(roomRuntime);
         }
         userId = "";
         roomId = "";
@@ -379,6 +430,7 @@ function createGateway(config) {
             if (expiresAt > now)
                 continue;
             roomRuntime.disconnectedPlayers.delete(userId);
+            syncMatchPlayers(roomRuntime);
             if (roomRuntime.gameRoom.removePlayer(userId, false))
                 expired.push(userId);
         }
@@ -500,21 +552,56 @@ function createGateway(config) {
                         }
                         return;
                     }
-                    if (socketsByUserId.has(ticket.userId)) {
-                        const previous =
-                            socketsByUserId.get(ticket.userId);
-                        socketsByUserId.delete(ticket.userId);
-                        const previousRoom =
-                            roomsById.get(previous.roomId);
+                    const authenticatedUserId = String(ticket.userId);
+                    const existingPlayer =
+                        roomRuntime.gameRoom.players.get(authenticatedUserId);
+                    const previous =
+                        socketsByUserId.get(authenticatedUserId);
+                    if (existingPlayer &&
+                        existingPlayer.team !== ticket.team &&
+                        previous?.roomId === ticketRoomId) {
+                        throw new Error(
+                            "The room ticket team does not match the player."
+                        );
+                    }
+                    const authenticatedTeam = existingPlayer
+                        ? existingPlayer.team
+                        : ticket.team;
+                    if (!existingPlayer) {
+                        roomRuntime.gameRoom.addPlayer({
+                            userId: authenticatedUserId,
+                            playerName: ticket.playerName,
+                            team: ticket.team
+                        });
+                    }
+                    const authenticatedPlayer =
+                        roomRuntime.gameRoom.players.get(
+                            authenticatedUserId
+                        );
+                    const previousMatchPlayer =
+                        roomRuntime.matchPlayers.get(authenticatedUserId);
+                    roomRuntime.matchPlayers.set(authenticatedUserId, {
+                        userId: authenticatedUserId,
+                        team: authenticatedPlayer.team,
+                        kills: authenticatedPlayer.kills,
+                        playerAddress: ticket.playerAddress ||
+                            previousMatchPlayer?.playerAddress ||
+                            ""
+                    });
+                    if (previous) {
+                        socketsByUserId.delete(authenticatedUserId);
+                        const previousRoom = roomsById.get(previous.roomId);
                         previousRoom?.sockets.delete(
-                            String(ticket.userId)
+                            authenticatedUserId
                         );
                         if (previous.roomId !== ticketRoomId) {
                             previousRoom?.disconnectedPlayers.delete(
-                                String(ticket.userId)
+                                authenticatedUserId
                             );
+                            if (previousRoom)
+                                syncMatchPlayers(previousRoom);
                             previousRoom?.gameRoom.removePlayer(
-                                String(ticket.userId)
+                                authenticatedUserId
                             );
                         }
                         if (previousRoom &&
@@ -534,7 +621,7 @@ function createGateway(config) {
                                 `/api/server/rooms/${encodeURIComponent(previous.roomId)}/leave`,
                                 {
                                     serverId: config.serverId,
-                                    userId: String(ticket.userId)
+                                    userId: authenticatedUserId
                                 }
                             ).catch(error => {
                                 console.error(
@@ -544,20 +631,6 @@ function createGateway(config) {
                             });
                         }
                     }
-                    const authenticatedUserId = String(ticket.userId);
-                    if (!roomRuntime.gameRoom.players.has(authenticatedUserId)) {
-                        roomRuntime.gameRoom.addPlayer({
-                            userId: authenticatedUserId,
-                            playerName: ticket.playerName,
-                            team: ticket.team
-                        });
-                    } else if (roomRuntime.gameRoom.players.get(
-                        String(ticket.userId)
-                    ).team !== ticket.team) {
-                        throw new Error(
-                            "The room ticket team does not match the player."
-                        );
-                    }
                     roomRuntime.disconnectedPlayers.delete(authenticatedUserId);
                     roomRuntime.gameRoom.setPlayerConnected(
                         authenticatedUserId,
@@ -565,7 +638,7 @@ function createGateway(config) {
                     );
                     roomRuntime.hadPlayers = true;
                     roomRuntime.emptySince = 0;
-                    userId = String(ticket.userId);
+                    userId = authenticatedUserId;
                     roomId = ticketRoomId;
                     roomRuntime.sockets.set(userId, socket);
                     socketsByUserId.set(userId, { socket, roomId });
@@ -574,7 +647,7 @@ function createGateway(config) {
                         roomId,
                         userId,
                         playerName: ticket.playerName,
-                        team: ticket.team,
+                        team: authenticatedTeam,
                         snapshot: roomRuntime.gameRoom.snapshot()
                     });
                     await startRoomIfReady(roomRuntime);
@@ -625,11 +698,15 @@ function createGateway(config) {
     const tickTimer = setInterval(() => {
         const now = Date.now();
         for (const roomRuntime of roomsById.values()) {
+            syncMatchPlayers(roomRuntime);
             expireDisconnectedPlayers(roomRuntime, now);
-            broadcastState(
-                roomRuntime,
-                roomRuntime.gameRoom.tick(TICK_RATE_MS / 1000, now)
+            const state = roomRuntime.gameRoom.tick(
+                TICK_RATE_MS / 1000,
+                now
             );
+            syncMatchPlayers(roomRuntime);
+            broadcastState(roomRuntime, state);
+            finalizeMatchSafely(roomRuntime);
             closeRoomWhenEmpty(roomRuntime, now);
         }
     }, TICK_RATE_MS);

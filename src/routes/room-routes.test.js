@@ -66,3 +66,56 @@ test("room list response keeps its room query and response shape", async () => {
         body: { rooms: [{ id: "12", name: "Test room" }] }
     }]);
 });
+
+test("rejoining an existing room preserves its assigned team", async () => {
+    let ticketTeam;
+    let memberUpdate;
+    const currentRoom = {
+        id: "12",
+        name: "Test room",
+        status: "playing",
+        maxPlayers: 16,
+        host: "127.0.0.1",
+        port: 7777,
+        wsUrl: "ws://127.0.0.1:7777/game"
+    };
+    const { handle, responses } = createHarness({
+        authenticatedUser: () => ({ sub: "7", username: "tank" }),
+        async readJson() {
+            return { team: "red", playerName: "Pilot" };
+        },
+        async withTransaction(action) {
+            return action({
+                async query(sql, values) {
+                    if (sql.includes("SELECT r.id::TEXT AS id")) {
+                        return { rows: [currentRoom] };
+                    }
+                    if (sql.includes("SELECT COUNT(*)")) {
+                        return { rows: [{ count: 1 }] };
+                    }
+                    if (sql.includes("SELECT team")) {
+                        return { rows: [{ team: 1 }], rowCount: 1 };
+                    }
+                    if (sql.includes("INSERT INTO room_members")) {
+                        memberUpdate = { sql, values };
+                    }
+                    return { rows: [], rowCount: 1 };
+                }
+            });
+        },
+        async issueTicket(_client, _roomId, _userId, team) {
+            ticketTeam = team;
+            return "existing-member-ticket";
+        }
+    });
+
+    assert.equal(
+        await handle({}, {}, "/api/rooms/12/join", "POST"),
+        true
+    );
+    assert.equal(ticketTeam, 1);
+    assert.equal(memberUpdate.values[2], 1);
+    assert.match(memberUpdate.sql, /DO UPDATE SET player_name/);
+    assert.doesNotMatch(memberUpdate.sql, /DO UPDATE SET team/);
+    assert.equal(responses[0].status, 200);
+});
