@@ -96,41 +96,6 @@ CREATE TABLE IF NOT EXISTS player_match_results (
     victory BOOLEAN NOT NULL,
     PRIMARY KEY (room_id, user_id)
 );
-CREATE TABLE IF NOT EXISTS tcoin_transfer_index_state (
-    chain_id INTEGER NOT NULL CHECK (chain_id = 11155111),
-    token_address TEXT NOT NULL,
-    coverage_start_block BIGINT NOT NULL CHECK (coverage_start_block >= 0),
-    last_scanned_block BIGINT NOT NULL CHECK (last_scanned_block >= -1),
-    latest_finalized_block BIGINT NOT NULL CHECK (latest_finalized_block >= 0),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (chain_id, token_address)
-);
-CREATE TABLE IF NOT EXISTS tcoin_transfer_events (
-    chain_id INTEGER NOT NULL CHECK (chain_id = 11155111),
-    token_address TEXT NOT NULL,
-    transaction_hash TEXT NOT NULL,
-    log_index INTEGER NOT NULL CHECK (log_index >= 0),
-    block_number BIGINT NOT NULL CHECK (block_number >= 0),
-    block_timestamp TIMESTAMPTZ NOT NULL,
-    from_address TEXT NOT NULL,
-    to_address TEXT NOT NULL,
-    amount NUMERIC(78, 0) NOT NULL CHECK (amount >= 0),
-    transaction_type TEXT NOT NULL CHECK (
-        transaction_type IN ('purchase', 'reward', 'transfer', 'mint', 'burn')
-    ),
-    PRIMARY KEY (
-        chain_id,
-        token_address,
-        transaction_hash,
-        log_index
-    )
-);
-CREATE INDEX IF NOT EXISTS tcoin_transfer_recipient_history_idx
-    ON tcoin_transfer_events
-        (chain_id, token_address, to_address, block_number DESC, log_index DESC);
-CREATE INDEX IF NOT EXISTS tcoin_transfer_sender_history_idx
-    ON tcoin_transfer_events
-        (chain_id, token_address, from_address, block_number DESC, log_index DESC);
 CREATE INDEX IF NOT EXISTS rooms_status_created_idx
     ON rooms (status, created_at);
 CREATE INDEX IF NOT EXISTS join_tickets_room_idx
