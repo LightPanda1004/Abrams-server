@@ -33,6 +33,21 @@ experience, battles played, victories, defeats, and tanks destroyed. Levels
 are calculated as `floor(experience / 1000) + 1`; a completed battle awards
 100 experience plus 25 per tank destroyed.
 
+The API also indexes confirmed Sepolia TCOIN `Transfer` events for the
+configured token contract. The indexer waits for 12 confirmations by default,
+stores events idempotently, and exposes signed-in wallet history at
+`GET /api/wallet/history?limit=5&type=all`. History requires a wallet linked
+to the signed-in account; supported filters are `all`, `sent`, `received`, and
+`purchase`. Responses include the index coverage and finalized block so the
+client can distinguish an empty history from an index that has not caught up.
+`GET /api/matches/history?limit=20` returns only completed, server-recorded
+match results for the signed-in account.
+
+The indexer starts at block zero unless `TCOIN_INDEX_START_BLOCK` is set. Its
+batch size, confirmations, per-cycle catch-up limit, and polling interval are
+configurable in `.env.example`. The indexer validates the configured RPC chain
+as Sepolia and never submits blockchain transactions.
+
 ### Load development sample data
 
 Start the service once so it can create the database tables, then, from this

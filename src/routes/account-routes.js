@@ -1,7 +1,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
-const { getAddress, verifyMessage } = require("ethers");
+const { formatUnits, getAddress, verifyMessage } = require("ethers");
 const { hashPassword, verifyPassword } = require("../security");
 const {
     validPassword,
@@ -104,6 +104,153 @@ function createAccountRoutes({
             if (!user) {
                 respond(response, 401, {
                     error: "Sign in to access wallet features."
+                });
+                return true;
+            }
+
+            if (method === "GET" && path === "/api/wallet/history") {
+                const url = new URL(request.url, "http://localhost");
+                const limitValue = url.searchParams.get("limit") || "5";
+                const type = url.searchParams.get("type") || "all";
+                const beforeBlock = url.searchParams.get("beforeBlock");
+                const beforeLogIndex = url.searchParams.get("beforeLogIndex");
+                const limit = Number(limitValue);
+                if (!/^\d+$/.test(limitValue) ||
+                    !Number.isInteger(limit) || limit < 1 || limit > 20) {
+                    respond(response, 400, {
+                        error: "History limit must be an integer from 1 to 20."
+                    });
+                    return true;
+                }
+                if (!["all", "sent", "received", "purchase"].includes(type)) {
+                    respond(response, 400, {
+                        error: "History type must be all, sent, received, or purchase."
+                    });
+                    return true;
+                }
+
+                let cursorBlock = null;
+                let cursorLogIndex = null;
+                if (beforeBlock !== null || beforeLogIndex !== null) {
+                    if (beforeBlock === null || beforeLogIndex === null ||
+                        !/^\d{1,20}$/.test(beforeBlock) ||
+                        !/^\d+$/.test(beforeLogIndex) ||
+                        !Number.isSafeInteger(Number(beforeBlock)) ||
+                        !Number.isSafeInteger(Number(beforeLogIndex)) ||
+                        Number(beforeLogIndex) < 0) {
+                        respond(response, 400, {
+                            error: "The history cursor is invalid."
+                        });
+                        return true;
+                    }
+                    cursorBlock = Number(beforeBlock);
+                    cursorLogIndex = Number(beforeLogIndex);
+                }
+
+                const walletResult = await pool.query(
+                    "SELECT wallet_address FROM users WHERE id = $1",
+                    [user.sub]
+                );
+                const walletAddress =
+                    walletResult.rows[0]?.wallet_address;
+                if (!walletAddress) {
+                    respond(response, 409, {
+                        error: "Link a wallet to this account to view its TCOIN history."
+                    });
+                    return true;
+                }
+
+                const tokenAddress = getAddress(
+                    process.env.TANK_COIN_CONTRACT_ADDRESS ||
+                    "0x42520c67d12Db1548A4Cc331d860187a1582E986"
+                ).toLowerCase();
+                const stateResult = await pool.query(
+                    `SELECT coverage_start_block::TEXT,
+                            last_scanned_block::TEXT,
+                            latest_finalized_block::TEXT,
+                            updated_at
+                     FROM tcoin_transfer_index_state
+                     WHERE chain_id = 11155111 AND token_address = $1`,
+                    [tokenAddress]
+                );
+                const state = stateResult.rows[0];
+                if (!state) {
+                    respond(response, 200, {
+                        records: [],
+                        hasMore: false,
+                        indexerAvailable: false,
+                        coverageStartBlock: "",
+                        indexedThroughBlock: "",
+                        latestFinalizedBlock: "",
+                        indexerUpdatedAt: "",
+                        nextBeforeBlock: "",
+                        nextBeforeLogIndex: 0
+                    });
+                    return true;
+                }
+
+                const filters = [
+                    "chain_id = 11155111",
+                    "token_address = $1",
+                    "(from_address = $2 OR to_address = $2)"
+                ];
+                const values = [tokenAddress, walletAddress.toLowerCase()];
+                if (type === "sent") {
+                    filters.push("from_address = $2");
+                } else if (type === "received") {
+                    filters.push("to_address = $2");
+                } else if (type === "purchase") {
+                    filters.push("transaction_type = 'purchase'");
+                    filters.push("to_address = $2");
+                }
+                if (cursorBlock !== null) {
+                    values.push(cursorBlock, cursorLogIndex);
+                    filters.push(
+                        `(block_number, log_index) < ($${values.length - 1}, $${values.length})`
+                    );
+                }
+                values.push(limit + 1);
+                const historyResult = await pool.query(
+                    `SELECT transaction_hash, transaction_type,
+                            from_address, to_address, amount::TEXT,
+                            block_number::TEXT, log_index, block_timestamp
+                     FROM tcoin_transfer_events
+                     WHERE ${filters.join(" AND ")}
+                     ORDER BY block_number DESC, log_index DESC
+                     LIMIT $${values.length}`,
+                    values
+                );
+                const hasMore = historyResult.rows.length > limit;
+                const rows = historyResult.rows.slice(0, limit);
+                const last = rows[rows.length - 1];
+                respond(response, 200, {
+                    records: rows.map(row => ({
+                        transactionHash: row.transaction_hash,
+                        transactionType: row.transaction_type,
+                        fromAddress: row.from_address,
+                        toAddress: row.to_address,
+                        amount: formatUnits(BigInt(row.amount), 18),
+                        blockNumber: row.block_number,
+                        logIndex: row.log_index,
+                        timestamp: row.block_timestamp instanceof Date
+                            ? row.block_timestamp.toISOString()
+                            : new Date(row.block_timestamp).toISOString()
+                    })),
+                    hasMore,
+                    indexerAvailable: true,
+                    coverageStartBlock: state.coverage_start_block,
+                    indexedThroughBlock: state.last_scanned_block,
+                    latestFinalizedBlock: state.latest_finalized_block,
+                    indexerUpdatedAt:
+                        state.updated_at instanceof Date
+                            ? state.updated_at.toISOString()
+                            : new Date(state.updated_at).toISOString(),
+                    nextBeforeBlock: hasMore && last
+                        ? last.block_number
+                        : "",
+                    nextBeforeLogIndex: hasMore && last
+                        ? last.log_index
+                        : 0
                 });
                 return true;
             }
@@ -296,6 +443,53 @@ function createAccountRoutes({
                 return true;
             }
             return false;
+        }
+
+        if (method === "GET" && path === "/api/matches/history") {
+            const user = authenticatedUser(request);
+            if (!user) {
+                respond(response, 401, {
+                    error: "Sign in to view battle history."
+                });
+                return true;
+            }
+            const url = new URL(request.url, "http://localhost");
+            const limitValue = url.searchParams.get("limit") || "20";
+            const limit = Number(limitValue);
+            if (!/^\d+$/.test(limitValue) ||
+                !Number.isInteger(limit) || limit < 1 || limit > 50) {
+                respond(response, 400, {
+                    error: "Battle history limit must be an integer from 1 to 50."
+                });
+                return true;
+            }
+            const result = await pool.query(
+                `SELECT pm.room_id::TEXT AS room_id,
+                        mr.completed_at,
+                        pm.team,
+                        mr.winning_team,
+                        pm.kills,
+                        pm.victory
+                 FROM player_match_results pm
+                 JOIN match_results mr ON mr.room_id = pm.room_id
+                 WHERE pm.user_id = $1
+                 ORDER BY mr.completed_at DESC, pm.room_id DESC
+                 LIMIT $2`,
+                [user.sub, limit]
+            );
+            respond(response, 200, {
+                records: result.rows.map(row => ({
+                    roomId: row.room_id,
+                    completedAt: row.completed_at instanceof Date
+                        ? row.completed_at.toISOString()
+                        : new Date(row.completed_at).toISOString(),
+                    team: row.team,
+                    winningTeam: row.winning_team,
+                    kills: row.kills,
+                    victory: row.victory
+                }))
+            });
+            return true;
         }
 
         if (method === "GET" && path === "/api/profile") {

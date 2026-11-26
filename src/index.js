@@ -14,6 +14,8 @@ const { isAllowedOrigin } = require("./http-utils");
 const { createAccountRoutes } = require("./routes/account-routes");
 const { createRoomRoutes } = require("./routes/room-routes");
 const { createServerRoutes } = require("./routes/server-routes");
+const { createTcoinTransferIndexer } =
+    require("./tcoin-transfer-indexer");
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_BODY_BYTES = 16 * 1024;
@@ -277,6 +279,8 @@ async function main() {
     }
     pool = new Pool({ connectionString: process.env.DATABASE_URL });
     await pool.query(schema);
+    const tcoinTransferIndexer = createTcoinTransferIndexer({ pool });
+    tcoinTransferIndexer.start();
     const handleAccountRoute = createAccountRoutes({
         pool,
         respond,
@@ -338,6 +342,7 @@ async function main() {
     });
 
     const shutdown = async () => {
+        tcoinTransferIndexer.stop();
         server.close();
         await pool.end();
         process.exit(0);
