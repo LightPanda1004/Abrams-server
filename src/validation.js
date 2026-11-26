@@ -2,8 +2,6 @@
 
 const { isAddress } = require("ethers");
 const {
-    DEFAULT_BATTLE_MAP_ID,
-    DEFAULT_VEHICLE_ID,
     MAX_MATCH_PLAYER_KILLS,
     ROOM_CAPACITY
 } = require("./constants");
@@ -58,11 +56,7 @@ function walletChallengeMessage(userId, walletAddress, nonce) {
 function validMatchResults(body) {
     if (!body || (body.winningTeam !== 1 && body.winningTeam !== 2) ||
         !Array.isArray(body.players) || body.players.length < 2 ||
-        body.players.length > ROOM_CAPACITY ||
-        (body.mapId !== undefined &&
-            body.mapId !== DEFAULT_BATTLE_MAP_ID) ||
-        (body.vehicleId !== undefined &&
-            body.vehicleId !== DEFAULT_VEHICLE_ID)) {
+        body.players.length > ROOM_CAPACITY) {
         return false;
     }
 
@@ -75,36 +69,12 @@ function validMatchResults(body) {
             !Number.isInteger(player.kills) ||
             player.kills < 0 ||
             player.kills > MAX_MATCH_PLAYER_KILLS ||
-            (player.deaths !== undefined &&
-                (!Number.isInteger(player.deaths) ||
-                    player.deaths < 0 ||
-                    player.deaths > MAX_MATCH_PLAYER_KILLS)) ||
-            (player.vehicleId !== undefined &&
-                player.vehicleId !== DEFAULT_VEHICLE_ID) ||
-            (player.rewardAmountWei !== undefined &&
-                !validNonnegativeWei(player.rewardAmountWei)) ||
-            (player.rewardEligible !== undefined &&
-                typeof player.rewardEligible !== "boolean") ||
             userIds.has(player.userId)) {
-            return false;
-        }
-        const rewardAmountWei = player.rewardAmountWei || "0";
-        const hasReward = rewardAmountWei !== "0";
-        if (hasReward !== (player.rewardEligible === true)) {
             return false;
         }
         userIds.add(player.userId);
         return true;
     });
-}
-
-function validNonnegativeWei(value) {
-    if (typeof value !== "string" ||
-        value.length > 78 ||
-        !/^(0|[1-9]\d*)$/.test(value)) {
-        return false;
-    }
-    return BigInt(value) <= MAX_UINT256;
 }
 
 function teamId(value) {
@@ -123,7 +93,6 @@ module.exports = {
     teamId,
     validBattleId,
     validMatchResults,
-    validNonnegativeWei,
     validPassword,
     validPlayerAddress,
     validRewardAmount,

@@ -49,26 +49,9 @@ test("finalization settles only capped authoritative room results", async () => 
     assert.deepEqual(calls[0].body, {
         serverId: "game-1",
         winningTeam: 2,
-        mapId: "online_arena",
         players: [
-            {
-                userId: "123",
-                team: 1,
-                kills: 100,
-                deaths: 0,
-                vehicleId: "standard_tank",
-                rewardAmountWei: "2500",
-                rewardEligible: true
-            },
-            {
-                userId: "456",
-                team: 2,
-                kills: 2,
-                deaths: 0,
-                vehicleId: "standard_tank",
-                rewardAmountWei: "0",
-                rewardEligible: false
-            }
+            { userId: "123", team: 1, kills: 100 },
+            { userId: "456", team: 2, kills: 2 }
         ]
     });
     assert.equal(calls[1].body.playerAddress,

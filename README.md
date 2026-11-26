@@ -33,16 +33,6 @@ experience, battles played, victories, defeats, and tanks destroyed. Levels
 are calculated as `floor(experience / 1000) + 1`; a completed battle awards
 100 experience plus 25 per tank destroyed.
 
-`GET /api/profile/matches?limit=10&offset=0` returns the signed-in player's
-latest completed online matches, including the recorded map, vehicle, result,
-kills, deaths, reward amount, and reward status. Pagination accepts a limit
-from 1 to 50 and an offset up to 1,000,000. Older rows keep unknown map,
-vehicle, death, and reward values unknown rather than backfilling guessed
-details. `GET /api/catalog` returns the currently configured online arena,
-standard tank, and equipment templates with their contract prices and bonuses.
-The WebSocket gateway currently runs one arena and one standard tank; it does
-not yet offer a selectable vehicle marketplace.
-
 ### Load development sample data
 
 Start the service once so it can create the database tables, then, from this
