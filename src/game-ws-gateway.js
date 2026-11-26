@@ -3,7 +3,11 @@
 const http = require("node:http");
 const https = require("node:https");
 const fs = require("node:fs");
-const { MAX_MATCH_PLAYER_KILLS } = require("./constants");
+const {
+    DEFAULT_BATTLE_MAP_ID,
+    DEFAULT_VEHICLE_ID,
+    MAX_MATCH_PLAYER_KILLS
+} = require("./constants");
 const { URL } = require("node:url");
 const { WebSocketServer, WebSocket } = require("ws");
 const { GameRoom, ROOM_CAPACITY } = require("./game-room");
@@ -86,6 +90,8 @@ function getConfig() {
     return {
         apiUrl,
         serverId,
+        mapId: DEFAULT_BATTLE_MAP_ID,
+        vehicleId: DEFAULT_VEHICLE_ID,
         publicWsUrl: publicWsUrl.toString(),
         port,
         maxPlayers,
@@ -113,6 +119,7 @@ function createGateway(config) {
     const finalizeMatch = createMatchFinalizer({
         apiRequest,
         serverId: config.serverId,
+        mapId: config.mapId,
         killRewardWei: config.killRewardWei
     });
     let stopping = false;
@@ -122,6 +129,7 @@ function createGateway(config) {
     function createRoomRuntime(roomId) {
         return {
             id: roomId,
+            mapId: config.mapId,
             gameRoom: new GameRoom(roomId, config.maxPlayers),
             sockets: new Map(),
             disconnectedPlayers: new Map(),
@@ -143,6 +151,8 @@ function createGateway(config) {
                 userId: player.userId,
                 team: player.team,
                 kills: player.kills,
+                deaths: player.deaths,
+                vehicleId: config.vehicleId,
                 playerAddress: previous?.playerAddress || ""
             });
         }
@@ -584,6 +594,8 @@ function createGateway(config) {
                         userId: authenticatedUserId,
                         team: authenticatedPlayer.team,
                         kills: authenticatedPlayer.kills,
+                        deaths: authenticatedPlayer.deaths,
+                        vehicleId: config.vehicleId,
                         playerAddress: ticket.playerAddress ||
                             previousMatchPlayer?.playerAddress ||
                             ""

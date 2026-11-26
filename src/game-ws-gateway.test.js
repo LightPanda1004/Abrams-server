@@ -1106,9 +1106,26 @@ test(
         assert.deepEqual(resultPayloads, [{
             serverId: "match-finalization-gateway",
             winningTeam: 1,
+            mapId: "online_arena",
             players: [
-                { userId: "123", team: 1, kills: 0 },
-                { userId: "456", team: 2, kills: 0 }
+                {
+                    userId: "123",
+                    team: 1,
+                    kills: 0,
+                    deaths: 0,
+                    vehicleId: "standard_tank",
+                    rewardAmountWei: "0",
+                    rewardEligible: false
+                },
+                {
+                    userId: "456",
+                    team: 2,
+                    kills: 0,
+                    deaths: 0,
+                    vehicleId: "standard_tank",
+                    rewardAmountWei: "0",
+                    rewardEligible: false
+                }
             ]
         }]);
         await new Promise(resolve => setTimeout(resolve, 150));

@@ -9,7 +9,11 @@ const {
     validPlayerAddress,
     validRewardAmount
 } = require("../validation");
-const { ROOM_CAPACITY } = require("../constants");
+const {
+    DEFAULT_BATTLE_MAP_ID,
+    DEFAULT_VEHICLE_ID,
+    ROOM_CAPACITY
+} = require("../constants");
 
 function createServerRoutes({
     pool,
@@ -93,8 +97,44 @@ function createServerRoutes({
                 return true;
             }
 
+            const hasMatchReference = body.roomId !== undefined ||
+                body.userId !== undefined;
+            if (hasMatchReference &&
+                (typeof body.roomId !== "string" ||
+                    !/^[1-9]\d{0,18}$/.test(body.roomId) ||
+                    typeof body.userId !== "string" ||
+                    !/^[1-9]\d{0,18}$/.test(body.userId))) {
+                respond(response, 400, {
+                    error: "A valid room and player reference are required together."
+                });
+                return true;
+            }
+
+            if (hasMatchReference &&
+                !await hasPendingMatchReward(
+                    pool,
+                    body.roomId,
+                    body.userId,
+                    amountWei,
+                    playerAddress
+                )) {
+                respond(response, 409, {
+                    error: "No matching pending battle reward was found for this player and wallet."
+                });
+                return true;
+            }
+
             const contract = await getBlockchainContract();
             if (await contract.processedBattleIds(battleId)) {
+                if (hasMatchReference) {
+                    await confirmMatchReward(
+                        pool,
+                        body.roomId,
+                        body.userId,
+                        amountWei,
+                        null
+                    );
+                }
                 respond(response, 200, {
                     status: "already_rewarded",
                     battleId
@@ -116,6 +156,15 @@ function createServerRoutes({
                         "Battle reward transaction was not confirmed."
                     );
                 }
+                if (hasMatchReference) {
+                    await confirmMatchReward(
+                        pool,
+                        body.roomId,
+                        body.userId,
+                        amountWei,
+                        transaction.hash
+                    );
+                }
                 respond(response, 200, {
                     status: "rewarded",
                     battleId,
@@ -124,6 +173,15 @@ function createServerRoutes({
                 });
             } catch (error) {
                 if (await contract.processedBattleIds(battleId)) {
+                    if (hasMatchReference) {
+                        await confirmMatchReward(
+                            pool,
+                            body.roomId,
+                            body.userId,
+                            amountWei,
+                            transaction?.hash || null
+                        );
+                    }
                     respond(response, 200, {
                         status: "already_rewarded",
                         battleId,
@@ -192,18 +250,42 @@ function createServerRoutes({
                 }
 
                 await client.query(
-                    `INSERT INTO match_results (room_id, server_id, winning_team)
-                     VALUES ($1, $2, $3)`,
-                    [roomId, body.serverId, body.winningTeam]
+                    `INSERT INTO match_results
+                        (room_id, server_id, map_id, winning_team)
+                     VALUES ($1, $2, $3, $4)`,
+                    [
+                        roomId,
+                        body.serverId,
+                        body.mapId || DEFAULT_BATTLE_MAP_ID,
+                        body.winningTeam
+                    ]
                 );
                 for (const player of body.players) {
                     const victory = player.team === body.winningTeam;
                     const experienceGained = 100 + player.kills * 25;
+                    const rewardAmountWei =
+                        player.rewardAmountWei || "0";
+                    const rewardStatus = player.rewardEligible === true &&
+                        rewardAmountWei !== "0"
+                        ? "pending"
+                        : "not_eligible";
                     await client.query(
                         `INSERT INTO player_match_results
-                            (room_id, user_id, team, kills, victory)
-                         VALUES ($1, $2, $3, $4, $5)`,
-                        [roomId, player.userId, player.team, player.kills, victory]
+                            (room_id, user_id, team, kills, deaths,
+                             vehicle_id, reward_amount_wei, reward_status,
+                             victory)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+                        [
+                            roomId,
+                            player.userId,
+                            player.team,
+                            player.kills,
+                            player.deaths || 0,
+                            player.vehicleId || DEFAULT_VEHICLE_ID,
+                            rewardAmountWei,
+                            rewardStatus,
+                            victory
+                        ]
                     );
                     await client.query(
                         `UPDATE users
@@ -426,6 +508,54 @@ function createServerRoutes({
 
         return false;
     };
+}
+
+async function confirmMatchReward(
+    pool,
+    roomId,
+    userId,
+    amountWei,
+    transactionHash
+) {
+    const result = await pool.query(
+        `UPDATE player_match_results
+         SET reward_status = 'confirmed',
+             reward_transaction_hash = COALESCE($4, reward_transaction_hash)
+         WHERE room_id = $1 AND user_id = $2
+             AND reward_amount_wei = $3
+             AND reward_status IN ('pending', 'confirmed')`,
+        [roomId, userId, amountWei, transactionHash]
+    );
+    if (result.rowCount !== 1) {
+        const error = new Error(
+            "The confirmed reward does not match a pending battle record."
+        );
+        error.status = 409;
+        throw error;
+    }
+}
+
+async function hasPendingMatchReward(
+    pool,
+    roomId,
+    userId,
+    amountWei,
+    playerAddress
+) {
+    const result = await pool.query(
+        `SELECT pm.reward_amount_wei::TEXT AS reward_amount_wei,
+                pm.reward_status, u.wallet_address
+         FROM player_match_results pm
+         JOIN users u ON u.id = pm.user_id
+         WHERE pm.room_id = $1 AND pm.user_id = $2`,
+        [roomId, userId]
+    );
+    const match = result.rows[0];
+    return !!match &&
+        match.reward_amount_wei === amountWei &&
+        ["pending", "confirmed"].includes(match.reward_status) &&
+        validPlayerAddress(match.wallet_address) &&
+        getAddress(match.wallet_address) === getAddress(playerAddress);
 }
 
 module.exports = { createServerRoutes };

@@ -1,7 +1,11 @@
 "use strict";
 
 const crypto = require("node:crypto");
-const { MAX_MATCH_PLAYER_KILLS } = require("./constants");
+const {
+    DEFAULT_BATTLE_MAP_ID,
+    DEFAULT_VEHICLE_ID,
+    MAX_MATCH_PLAYER_KILLS
+} = require("./constants");
 const { validPlayerAddress } = require("./validation");
 
 const MAX_UINT256 = (1n << 256n) - 1n;
@@ -16,6 +20,7 @@ function rewardBattleId(roomId, userId) {
 function createMatchFinalizer({
     apiRequest,
     serverId,
+    mapId = DEFAULT_BATTLE_MAP_ID,
     killRewardWei,
     retryDelayMs = 1000
 }) {
@@ -47,15 +52,38 @@ function createMatchFinalizer({
             }
 
             const players = [...roomRuntime.matchPlayers.values()].map(
-                player => ({
-                    userId: player.userId,
-                    team: player.team,
-                    kills: Math.min(player.kills, MAX_MATCH_PLAYER_KILLS)
-                })
+                player => {
+                    const kills = Math.min(
+                        player.kills,
+                        MAX_MATCH_PLAYER_KILLS
+                    );
+                    const rewardEligible = perKillReward > 0n &&
+                        kills > 0 &&
+                        validPlayerAddress(player.playerAddress);
+                    return {
+                        userId: player.userId,
+                        team: player.team,
+                        kills,
+                        deaths: Math.min(
+                            player.deaths || 0,
+                            MAX_MATCH_PLAYER_KILLS
+                        ),
+                        vehicleId: player.vehicleId || DEFAULT_VEHICLE_ID,
+                        rewardAmountWei: rewardEligible
+                            ? (perKillReward * BigInt(kills)).toString()
+                            : "0",
+                        rewardEligible
+                    };
+                }
             );
             await apiRequest(
                 `/api/server/rooms/${encodeURIComponent(roomRuntime.id)}/results`,
-                { serverId, winningTeam, players }
+                {
+                    serverId,
+                    winningTeam,
+                    mapId: roomRuntime.mapId || mapId,
+                    players
+                }
             );
 
             if (perKillReward > 0n) {
@@ -77,7 +105,9 @@ function createMatchFinalizer({
                         playerAddress: player.playerAddress,
                         amountWei: amountWei.toString(),
                         reason: "destroyed_enemy_tanks",
-                        battleId: rewardBattleId(roomRuntime.id, player.userId)
+                        battleId: rewardBattleId(roomRuntime.id, player.userId),
+                        roomId: roomRuntime.id,
+                        userId: player.userId
                     });
                 }
             }

@@ -162,3 +162,50 @@ test("online match results cannot exceed the 16-player room capacity", () => {
         }]
     }), false);
 });
+
+test("online match history details accept only the tracked map, vehicle, and bounded stats", () => {
+    const valid = {
+        mapId: "online_arena",
+        winningTeam: 1,
+        players: [
+            {
+                userId: "1",
+                team: 1,
+                kills: 2,
+                deaths: 1,
+                vehicleId: "standard_tank",
+                rewardAmountWei: "2500000000000000000",
+                rewardEligible: true
+            },
+            {
+                userId: "2",
+                team: 2,
+                kills: 0,
+                deaths: 2,
+                vehicleId: "standard_tank",
+                rewardAmountWei: "0",
+                rewardEligible: false
+            }
+        ]
+    };
+
+    assert.equal(validMatchResults(valid), true);
+    assert.equal(validMatchResults({
+        ...valid,
+        mapId: "unknown_map"
+    }), false);
+    assert.equal(validMatchResults({
+        ...valid,
+        players: [{
+            ...valid.players[0],
+            deaths: 101
+        }, valid.players[1]]
+    }), false);
+    assert.equal(validMatchResults({
+        ...valid,
+        players: [{
+            ...valid.players[0],
+            rewardEligible: false
+        }, valid.players[1]]
+    }), false);
+});

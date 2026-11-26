@@ -99,6 +99,54 @@ function createAccountRoutes({
             return true;
         }
 
+        if (method === "GET" && path === "/api/catalog") {
+            const [mapsResult, vehiclesResult, equipmentResult] =
+                await Promise.all([
+                    pool.query(
+                        `SELECT map_id, display_name
+                         FROM battle_maps WHERE active = TRUE
+                         ORDER BY map_id`
+                    ),
+                    pool.query(
+                        `SELECT vehicle_id, display_name, vehicle_class,
+                                available
+                         FROM vehicle_catalog
+                         ORDER BY vehicle_id`
+                    ),
+                    pool.query(
+                        `SELECT equipment_id, display_name, equipment_type,
+                                bonus_attack, bonus_defense, bonus_hp,
+                                bonus_speed, price_wei::TEXT
+                         FROM equipment_catalog
+                         WHERE active = TRUE
+                         ORDER BY equipment_id`
+                    )
+                ]);
+            respond(response, 200, {
+                maps: mapsResult.rows.map(row => ({
+                    id: row.map_id,
+                    name: row.display_name
+                })),
+                vehicles: vehiclesResult.rows.map(row => ({
+                    id: row.vehicle_id,
+                    name: row.display_name,
+                    vehicleClass: row.vehicle_class,
+                    available: row.available
+                })),
+                equipment: equipmentResult.rows.map(row => ({
+                    id: row.equipment_id,
+                    name: row.display_name,
+                    type: row.equipment_type,
+                    bonusAttack: row.bonus_attack,
+                    bonusDefense: row.bonus_defense,
+                    bonusHp: row.bonus_hp,
+                    bonusSpeed: row.bonus_speed,
+                    priceWei: row.price_wei
+                }))
+            });
+            return true;
+        }
+
         if (path.startsWith("/api/wallet/")) {
             const user = authenticatedUser(request);
             if (!user) {
@@ -296,6 +344,80 @@ function createAccountRoutes({
                 return true;
             }
             return false;
+        }
+
+        if (method === "GET" && path === "/api/profile/matches") {
+            const user = authenticatedUser(request);
+            if (!user) {
+                respond(response, 401, {
+                    error: "Sign in to view battle history."
+                });
+                return true;
+            }
+
+            const url = new URL(
+                request.url || path,
+                "http://localhost"
+            );
+            const limitValue = url.searchParams.get("limit") || "10";
+            const offsetValue = url.searchParams.get("offset") || "0";
+            if (!/^\d{1,2}$/.test(limitValue) ||
+                !/^\d{1,7}$/.test(offsetValue)) {
+                respond(response, 400, {
+                    error: "Battle history pagination is invalid."
+                });
+                return true;
+            }
+            const limit = Number(limitValue);
+            const offset = Number(offsetValue);
+            if (limit < 1 || limit > 50 || offset > 1_000_000) {
+                respond(response, 400, {
+                    error: "Battle history pagination is outside the supported range."
+                });
+                return true;
+            }
+
+            const result = await pool.query(
+                `SELECT mr.room_id::TEXT AS match_id,
+                        mr.completed_at,
+                        bm.display_name AS map_name,
+                        vm.display_name AS vehicle_name,
+                       pm.deaths IS NOT NULL AS deaths_known,
+                       pm.team, pm.victory, pm.kills, pm.deaths,
+                        pm.reward_amount_wei::TEXT AS reward_amount_wei,
+                        pm.reward_status, pm.reward_transaction_hash
+                 FROM player_match_results pm
+                 JOIN match_results mr ON mr.room_id = pm.room_id
+                 LEFT JOIN battle_maps bm ON bm.map_id = mr.map_id
+                 LEFT JOIN vehicle_catalog vm
+                     ON vm.vehicle_id = pm.vehicle_id
+                 WHERE pm.user_id = $1
+                 ORDER BY mr.completed_at DESC, mr.room_id DESC
+                 LIMIT $2 OFFSET $3`,
+                [user.sub, limit, offset]
+            );
+            respond(response, 200, {
+                records: result.rows.map(row => ({
+                    matchId: row.match_id,
+                    completedAt: row.completed_at instanceof Date
+                        ? row.completed_at.toISOString()
+                        : new Date(row.completed_at).toISOString(),
+                    map: row.map_name || "Unknown",
+                    vehicle: row.vehicle_name || "Unknown",
+                    team: row.team,
+                    result: row.victory ? "victory" : "defeat",
+                    kills: row.kills,
+                    deaths: row.deaths || 0,
+                    deathsKnown: row.deaths_known,
+                    rewardWei: row.reward_amount_wei,
+                    rewardStatus: row.reward_status,
+                    rewardTransactionHash:
+                        row.reward_transaction_hash || ""
+                })),
+                limit,
+                offset
+            });
+            return true;
         }
 
         if (method === "GET" && path === "/api/profile") {
