@@ -419,7 +419,11 @@ test(
             once(first.socket, "close"),
             once(second.socket, "close")
         ]);
-        await new Promise(resolve => setTimeout(resolve, 100));
+        const completionDeadline = Date.now() + 2_000;
+        while (completedRooms.size < 2 &&
+            Date.now() < completionDeadline) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
         assert.deepEqual([...completedRooms].sort(), ["42", "43"]);
     }
 );

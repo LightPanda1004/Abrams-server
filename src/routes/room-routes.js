@@ -79,7 +79,9 @@ function createRoomRoutes({
                     const server = serverResult.rows[0];
                     if (!server) {
                         const error = new Error(
-                            "No dedicated game server is available."
+                            "No dedicated game server is available. Start the " +
+                            "WebSocket game gateway and verify it is registered " +
+                            "with the online API."
                         );
                         error.status = 503;
                         throw error;
